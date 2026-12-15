@@ -1,7 +1,14 @@
 
 from agents import function_tool
 from dotenv import load_dotenv
-from agents import Agent, Runner, AsyncOpenAI, OpenAIChatCompletionsModel
+from agents import (
+    Agent,
+    Runner,
+    RunConfig,
+    AsyncOpenAI,
+    OpenAIChatCompletionsModel,
+    set_tracing_disabled,
+)
 from pydantic import BaseModel
 import asyncio
 import os
@@ -9,17 +16,42 @@ import os
 # Load environment variables
 load_dotenv()
 
-# Connect to Groq API
-client = AsyncOpenAI(
-    api_key=os.getenv("OPENAI_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL")
-)
+# This app talks to Groq, not OpenAI. The Agents SDK otherwise tries to
+# upload traces to api.openai.com with the Groq key, which spams 401s.
+set_tracing_disabled(True)
 
-# Select AI model
-model = OpenAIChatCompletionsModel(
-    model="openai/gpt-oss-120b",
-    openai_client=client
-)
+# Groq configuration
+DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+MODEL_NAME = "openai/gpt-oss-120b"
+
+
+def build_model() -> tuple[OpenAIChatCompletionsModel, AsyncOpenAI]:
+    """Create a fresh model + client for the current event loop.
+
+    An AsyncOpenAI client keeps connections bound to the event loop that
+    created them. Streamlit runs every interaction in a new loop, so a
+    module-level client ends up reusing sockets from a closed loop and
+    fails with "RuntimeError: Event loop is closed". Building the client
+    inside the run avoids that entirely.
+    """
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "OPENAI_API_KEY is not set. Add it to your .env file, or to "
+            "your Streamlit secrets when deployed."
+        )
+
+    client = AsyncOpenAI(
+        api_key=api_key,
+        base_url=os.getenv("OPENAI_BASE_URL") or DEFAULT_BASE_URL,
+    )
+
+    model = OpenAIChatCompletionsModel(
+        model=MODEL_NAME,
+        openai_client=client,
+    )
+
+    return model, client
 
 
 # Pydantic Structured Output
@@ -61,7 +93,6 @@ study_planner = Agent(
     total_study_hours, and study_tips.
     """,
     tools=[calculate_study_hours],
-    model=model,
     output_type=StudyPlanOutput
 )
 
@@ -76,8 +107,7 @@ quiz_agent = Agent(
     correct answers, and short explanations.
 
     Keep quizzes simple and educational.
-    """,
-    model=model
+    """
 )
 
 
@@ -90,8 +120,7 @@ research_agent = Agent(
     Summarize difficult concepts and provide examples.
 
     Suggest reliable sources students can explore.
-    """,
-    model=model
+    """
 )
 
 
@@ -135,22 +164,39 @@ coordinator = Agent(
         study_planner_tool,
         quiz_agent_tool,
         research_agent_tool
-    ],
-    model=model
+    ]
 )
 
 
-# Run EduPilot
-async def main():
+# Single entry point used by both the CLI and the Streamlit UI.
+async def run_edupilot(prompt: str) -> str:
+    """Run the coordinator against a prompt and return the text response.
 
-    result = await Runner.run(
-        coordinator,
+    A fresh client is built for this event loop and closed afterwards, so
+    repeated calls (e.g. Streamlit reruns) never reuse a dead loop.
+    """
+    model, client = build_model()
+
+    try:
+        result = await Runner.run(
+            coordinator,
+            prompt,
+            run_config=RunConfig(model=model, tracing_disabled=True),
+        )
+        return str(result.final_output)
+    finally:
+        await client.close()
+
+
+# Run EduPilot from the command line
+async def main():
+    response = await run_edupilot(
         "Create a study plan for 5 subjects with 4 available study hours."
     )
 
     print("\n===== EDUPILOT RESPONSE =====\n")
 
-    print(result.final_output)
+    print(response)
 
 
 if __name__ == "__main__":

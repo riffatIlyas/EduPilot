@@ -230,6 +230,22 @@ The application can be accessed through a web browser without installing Python 
 - `.env.example` provides a configuration template without real secrets.
 - Actual API keys should be stored securely in local environment variables or deployment secrets.
 
+### Deploying to Streamlit Community Cloud
+
+`.env` is intentionally not committed, so a deployed app has no local
+credentials. Add the key in the **Streamlit Cloud dashboard** under
+*Settings → Secrets* using TOML format:
+
+```toml
+OPENAI_API_KEY = "gsk_your_groq_api_key_here"
+OPENAI_BASE_URL = "https://api.groq.com/openai/v1"
+```
+
+`app.py` copies these values into the process environment at startup, so
+`main.py` can read them the same way it reads `.env` locally. Pasting the key
+anywhere else (for example into the repository or a `.env` file that is never
+committed) will not reach the deployed app.
+
 ## 📌 Current Project Scope
 
 EduPilot currently provides AI-powered academic assistance, specialist agents, a study-hours calculation tool, a Streamlit interface, and a deployed web application.

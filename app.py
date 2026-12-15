@@ -1,13 +1,26 @@
+import asyncio
+import os
 
 import streamlit as st
-import asyncio
-from main import coordinator
 
 st.set_page_config(
     page_title="EduPilot",
     page_icon="🎓",
     layout="wide"
 )
+
+# When deployed, .env is not committed, so credentials normally live in the
+# Streamlit Cloud "Secrets" panel. Those are exposed via st.secrets, not as
+# environment variables, so copy them across before main.py reads them.
+try:
+    for _name in ("OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        if not os.getenv(_name) and _name in st.secrets:
+            os.environ[_name] = str(st.secrets[_name])
+except Exception:
+    # No secrets file configured; local .env is used instead.
+    pass
+
+from main import run_edupilot  # noqa: E402
 
 st.title("🎓 EduPilot")
 st.subheader("Your AI-Powered Academic Assistant")
@@ -26,6 +39,21 @@ option = st.sidebar.radio(
 
 st.sidebar.markdown("---")
 st.sidebar.caption("Learn Smarter with EduPilot")
+
+
+def generate(prompt: str, spinner_text: str) -> str | None:
+    """Run a prompt and surface failures as a readable message.
+
+    Each call gets its own event loop and its own API client, which is what
+    keeps repeated Streamlit reruns from reusing a closed event loop.
+    """
+    try:
+        with st.spinner(spinner_text):
+            return asyncio.run(run_edupilot(prompt))
+    except Exception as exc:
+        st.error(f"EduPilot could not reach the AI service: {exc}")
+        return None
+
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -49,18 +77,13 @@ if option == "AI Assistant":
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
-            with st.spinner("EduPilot is thinking..."):
-                result = asyncio.run(
-                    __import__("agents").Runner.run(
-                        coordinator, prompt
-                    )
-                )
-                response = str(result.final_output)
-                st.markdown(response)
+            response = generate(prompt, "EduPilot is thinking...")
 
-        st.session_state.messages.append(
-            {"role": "assistant", "content": response}
-        )
+            if response is not None:
+                st.markdown(response)
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": response}
+                )
 
 elif option == "Study Planner":
     st.header("📚 Study Planner")
@@ -75,15 +98,14 @@ elif option == "Study Planner":
     )
 
     if st.button("Generate Study Plan"):
-        with st.spinner("Creating your study plan..."):
-            prompt = (
-                f"Create a study plan for {subjects} subjects "
-                f"with {hours} available study hours."
-            )
-            result = asyncio.run(
-                __import__("agents").Runner.run(coordinator, prompt)
-            )
-            st.markdown(str(result.final_output))
+        prompt = (
+            f"Create a study plan for {subjects} subjects "
+            f"with {hours} available study hours."
+        )
+        response = generate(prompt, "Creating your study plan...")
+
+        if response is not None:
+            st.markdown(response)
 
 elif option == "Quiz Generator":
     st.header("📝 Quiz Generator")
@@ -91,14 +113,13 @@ elif option == "Quiz Generator":
 
     if st.button("Generate Quiz"):
         if topic.strip():
-            with st.spinner("Generating quiz..."):
-                result = asyncio.run(
-                    __import__("agents").Runner.run(
-                        coordinator,
-                        f"Create a multiple-choice quiz about {topic}."
-                    )
-                )
-                st.markdown(str(result.final_output))
+            response = generate(
+                f"Create a multiple-choice quiz about {topic}.",
+                "Generating quiz...",
+            )
+
+            if response is not None:
+                st.markdown(response)
         else:
             st.warning("Please enter a topic.")
 
@@ -108,13 +129,12 @@ elif option == "Research Assistant":
 
     if st.button("Research Topic"):
         if topic.strip():
-            with st.spinner("Researching..."):
-                result = asyncio.run(
-                    __import__("agents").Runner.run(
-                        coordinator,
-                        f"Explain this academic topic: {topic}"
-                    )
-                )
-                st.markdown(str(result.final_output))
+            response = generate(
+                f"Explain this academic topic: {topic}",
+                "Researching...",
+            )
+
+            if response is not None:
+                st.markdown(response)
         else:
             st.warning("Please enter a topic.")
